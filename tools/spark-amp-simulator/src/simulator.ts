@@ -97,14 +97,14 @@ export class SparkAmpSimulator {
     private lastResponses = 0;
     private readonly textDecoder = new TextDecoder();
     private readonly textEncoder = new TextEncoder();
-    // Experimental mixer (0x01 0x33 / 0x02 0x33), see src/spork/src/interfaces/mixer.ts.
-    private mixerVolumes: Map<number, number> = new Map(SIM_DEFAULT_MIXER_VOLUMES);
     // Tuner (0x01 0x65 / 0x02 0x65): while on, readings are pushed to the transports
     // without being asked for, through the unsolicited listeners.
     private tunerEnabled = false;
     private tunerTimer: ReturnType<typeof setInterval> | null = null;
     private tunerReadingCount = 0;
     private unsolicitedListeners: Set<(frames: Uint8Array[]) => void> = new Set();
+    // Experimental mixer (0x01 0x33 / 0x02 0x33), see src/spork/src/interfaces/mixer.ts.
+    private mixerVolumes: Map<number, number> = new Map(SIM_DEFAULT_MIXER_VOLUMES);
 
     constructor(private profile: SparkModelProfile, private options: SparkAmpSimulatorOptions = {}) {
         this.serial = `${profile.id.replace(/[^a-z0-9]/gi, "").toUpperCase()}-SIM-0001`;
@@ -558,44 +558,6 @@ export class SparkAmpSimulator {
         ].join(" ");
     }
 
-    /** Current volume of a mixer channel (0..1), or undefined if it was never set. */
-    public getMixerVolume(channel: number): number | undefined {
-        return this.mixerVolumes.get(channel);
-    }
-
-    private floatPayload(value: number): Uint8Array {
-        const out: number[] = [];
-        this.appendFloat(out, value);
-        return Uint8Array.from(out);
-    }
-
-    // 0x01 0x33: channel byte + float (+ an optional trailing 0x00, Spark 2 style).
-    // Acked with 0x04 0x33; a guitar (channel 0) change is also reported as 0x03 0x6b,
-    // the way the amp reports its input volume.
-    private handleMixerSet(data8: Uint8Array): Uint8Array[] {
-        const ack = buildSparkFrames(0x04, 0x33, new Uint8Array());
-        if (data8.length < 6 || data8[0] > 0x7f) {
-            this.log("Mixer set too short or bad channel, acking without change");
-            return ack;
-        }
-
-        const channel = data8[0];
-        const parsed = this.readFloat(data8, 1);
-        if (!parsed || !Number.isFinite(parsed.value)) {
-            return ack;
-        }
-
-        const value = Math.min(1, Math.max(0, parsed.value));
-        const previous = this.mixerVolumes.get(channel);
-        this.mixerVolumes.set(channel, value);
-        this.log(`Mixer channel ${channel} set to ${value.toFixed(3)}${data8.length > 6 ? " (with trailing byte)" : ""}`);
-
-        if (channel === 0 && previous !== value) {
-            return [...ack, ...buildSparkFrames(0x03, 0x6b, this.floatPayload(value))];
-        }
-        return ack;
-    }
-
     /**
      * Subscribes to frames the amp sends on its own (tuner readings). Returns a function
      * that unsubscribes.
@@ -662,6 +624,44 @@ export class SparkAmpSimulator {
         for (const listener of this.unsolicitedListeners) {
             listener(frames);
         }
+    }
+
+    /** Current volume of a mixer channel (0..1), or undefined if it was never set. */
+    public getMixerVolume(channel: number): number | undefined {
+        return this.mixerVolumes.get(channel);
+    }
+
+    private floatPayload(value: number): Uint8Array {
+        const out: number[] = [];
+        this.appendFloat(out, value);
+        return Uint8Array.from(out);
+    }
+
+    // 0x01 0x33: channel byte + float (+ an optional trailing 0x00, Spark 2 style).
+    // Acked with 0x04 0x33; a guitar (channel 0) change is also reported as 0x03 0x6b,
+    // the way the amp reports its input volume.
+    private handleMixerSet(data8: Uint8Array): Uint8Array[] {
+        const ack = buildSparkFrames(0x04, 0x33, new Uint8Array());
+        if (data8.length < 6 || data8[0] > 0x7f) {
+            this.log("Mixer set too short or bad channel, acking without change");
+            return ack;
+        }
+
+        const channel = data8[0];
+        const parsed = this.readFloat(data8, 1);
+        if (!parsed || !Number.isFinite(parsed.value)) {
+            return ack;
+        }
+
+        const value = Math.min(1, Math.max(0, parsed.value));
+        const previous = this.mixerVolumes.get(channel);
+        this.mixerVolumes.set(channel, value);
+        this.log(`Mixer channel ${channel} set to ${value.toFixed(3)}${data8.length > 6 ? " (with trailing byte)" : ""}`);
+
+        if (channel === 0 && previous !== value) {
+            return [...ack, ...buildSparkFrames(0x03, 0x6b, this.floatPayload(value))];
+        }
+        return ack;
     }
 
     public getStateSnapshot(): SparkAmpSimulatorStateSnapshot {
@@ -887,8 +887,6 @@ export class SparkAmpSimulator {
                     this.toggleEffect(effect.value, onOff);
                 }
                 return buildSparkFrames(0x04, subCmd, new Uint8Array());
-            case 0x33:
-                return this.handleMixerSet(data8);
             case 0x65: {
                 // msgpack bool; acked with 0x04 0x65 like the real amp (Flint's tuner capture)
                 if (data8.length > 0 && (data8[0] === 0xc3 || data8[0] === 0xc2)) {
@@ -896,6 +894,8 @@ export class SparkAmpSimulator {
                 }
                 return buildSparkFrames(0x04, 0x65, new Uint8Array());
             }
+            case 0x33:
+                return this.handleMixerSet(data8);
             case 0x38: {
                 if (data8.length > 1) {
                     this.selectedSlot = this.normalizeSlot(data8[1]);

@@ -2,7 +2,7 @@ import React from "react";
 
 // One-row header of the amp screen: device, channel selector, tone name and the
 // tone/amp actions. Popovers (save picker, rename, shortcut help) are passed in and
-// drop down under their buttons; the tuner and mixer open as drawers below the bar.
+// drop down under their buttons; the tuner opens as a drawer below the bar.
 
 export interface DeskNotice {
   text: string;
